@@ -1224,25 +1224,58 @@ function blocksToRows(blocks, extraWords){
 /* --- rows → the six W-2 fields --- */
 function extractFields(rows, fullText){
   let sec = null;
-  rows.forEach(r => { const s = sectionOf(r.label); if (s){ sec = s; r.header = true; } r.sec = sec; });
+  // a tax line under "pre-tax" means the Taxes heading wasn't read: switch sections there
+  const TAXY = /\bw\s*[\/il1|]?\s*[hm]\b|fed\w{0,3}w|fica|f[ci]ca|\brca\b|\bsoc\b|social|medicare|\bmed\s*ee\b|withh|\bsdit\b|school\s*d/i;
+  rows.forEach(r => { const s = sectionOf(r.label); if (s){ sec = s; r.header = true; } else if (sec === "pretax" && r.label && TAXY.test(r.label)) sec = "taxes"; r.sec = sec; });
+  // the misread "Taxes" heading itself (a row with amounts just before the first tax line) belongs to taxes
+  rows.forEach((r, i) => { const p = rows[i-1]; if (p && r.sec === "taxes" && p.sec === "pretax" && !p.header && (p.cur != null || p.ytd != null) && !TAXY.test(p.label || "") && !/40[1l]\s*\(?\s*k|medical|dental|vision|health|\bmed\b|\bhsa\b|\bfsa\b|sec(?:tion)?\s*125|dep(?:endent)?\s*care/i.test(p.label || "")){ p.sec = "taxes"; p.header = true; } });
+  // labeled rows above the first heading are earnings lines (the "Earnings" heading itself is often not read)
+  const firstHdr = rows.findIndex(r => r.header);
+  rows.forEach((r, i) => { if (r.sec == null && r.label && (firstHdr < 0 || i < firstHdr)) r.sec = "earnings"; });
   const usable = rows.filter(r => r.sec !== "memo" && r.sec !== "net");
   const has = r => r.cur != null || r.ytd != null;
   const pack = list => list.length ? { cur:list.reduce((a,r) => a + (r.cur || 0), 0), ytd:list.some(r => r.ytd != null) ? list.reduce((a,r) => a + (r.ytd || 0), 0) : null, lines:list.map(r => r.src) } : null;
   const match = f => usable.filter(r => has(r) && !r.header && f.inc.test(r.label) && !f.exc.test(r.label));
   const pickOne = list => list.length ? [list.find(r => r.ytd != null) || list[0]] : [];
   const res = {};
+  // A section's total and the sum of its lines should agree. When OCR misread one of them, pick the likelier:
+  // a single wrong digit where one read has a 3 and the other a 5/6/8/9/0 is usually the 3 being wrong.
+  const r2 = x => Math.round(x * 100) / 100;
+  const pickTotal = (hdr, items, preferItems) => {
+    if (hdr == null) return items; if (items == null || Math.abs(hdr - items) < 0.005) return hdr;
+    const a = hdr.toFixed(2), b = items.toFixed(2);
+    if (a.length === b.length){ const d = [...a].map((c, i) => c !== b[i] ? i : -1).filter(i => i >= 0);
+      if (d.length === 1){ const ca = a[d[0]], cb = b[d[0]]; if (ca === "3" && /[056890]/.test(cb)) return items; if (cb === "3" && /[056890]/.test(ca)) return hdr; } }
+    return hdr;   // otherwise trust the printed total
+  };
+  const secTotal = (secName, preferItems) => {
+    const hdr = rows.find(r => r.header && r.sec === secName && has(r)), its = rows.filter(r => !r.header && r.sec === secName && r.label && has(r));
+    const allY = its.length >= 2 && its.every(r => r.ytd != null);
+    const sumC = its.length ? r2(its.reduce((a, r) => a + (r.cur || 0), 0)) : null, sumY = allY ? r2(its.reduce((a, r) => a + r.ytd, 0)) : null;
+    if (!hdr && !its.length) return null;
+    const cur = pickTotal(hdr ? hdr.cur : null, its.some(r => r.cur != null) ? sumC : (hdr && hdr.cur != null ? null : 0), preferItems);
+    const ytd = pickTotal(hdr ? hdr.ytd : null, sumY, preferItems);
+    return { cur: cur == null ? 0 : cur, ytd, src: hdr ? hdr.src : its.map(r => r.src).join(" + ") };
+  };
   // gross: an explicit gross line, else Earnings total + Taxable Benefits total
   const gx = usable.filter(r => has(r) && /\b(total\s*)?gross(\s*(pay|earnings|wages))?\b/i.test(r.label) && !/gross\s*-?\s*up|\bnet\b|taxable/i.test(r.label));
   if (gx.length) res.gross = pack([gx.find(r => /total/i.test(r.label) && r.ytd != null) || gx.find(r => r.ytd != null) || gx[0]]);
   else {
-    const g = rows.filter(r => r.header && has(r) && (r.sec === "earnings" || r.sec === "benefits"));
-    if (!g.some(r => r.sec === "earnings") && rows.firstAmount){
-      const fa = rows.firstAmount; g.unshift({ cur:fa.cur, ytd:fa.ytd, src:`Earnings total (top row)   ${fa.ct || "—"}   ${fa.yt || "—"}` });
+    const g = [];
+    let e = secTotal("earnings", false);
+    if (!rows.some(r => r.header && r.sec === "earnings" && has(r)) && rows.firstAmount){
+      const fa = rows.firstAmount, its = rows.filter(r => !r.header && r.sec === "earnings" && r.label && has(r)), allY = its.length >= 2 && its.every(r => r.ytd != null);
+      e = { cur: pickTotal(fa.cur, its.some(r => r.cur != null) ? r2(its.reduce((a, r) => a + (r.cur || 0), 0)) : null, false),
+            ytd: pickTotal(fa.ytd, allY ? r2(its.reduce((a, r) => a + r.ytd, 0)) : null, false), src:`Earnings total (top row)   ${fa.ct || "—"}   ${fa.yt || "—"}` };
     }
+    if (e) g.push(e);
+    const bn = secTotal("benefits", true); if (bn) g.push(bn);
     res.gross = pack(g);
   }
   const F = k => STUB_FIELDS.find(f => f.key === k);
   res.fwh = pack(pickOne(match(F("fwh"))));
+  // "FED W/H" read as "FEDWMH", "FED WIH"…: the first tax line starting with FED that isn't Social Security or Medicare
+  if (!res.fwh) res.fwh = pack(pickOne(usable.filter(r => has(r) && !r.header && r.sec === "taxes" && /^\W*fe[d0o]/i.test(r.label) && !/medicare|social|\bsoc\b|\bmed\b|fica|f[ci]ca|\brca\b/i.test(r.label))));
   res.swh = pack(pickOne(match(F("swh"))));
   res.k401 = pack(match(F("k401")));
   // local: named city/school rows, plus any other tax that isn't federal, FICA/Medicare or state
@@ -1255,14 +1288,15 @@ function extractFields(rows, fullText){
   });
   res.lwh = pack(lw);
   // other pre-tax: the Pre-Tax Deductions total minus 401(k) when the stub has that total; otherwise sum the items
-  const preTot = rows.find(r => r.header && r.sec === "pretax" && has(r));
+  const preTot = rows.find(r => r.header && r.sec === "pretax" && has(r)) ? secTotal("pretax", true) : null;
   if (preTot && res.k401){
-    res.pre = { cur:(preTot.cur || 0) - (res.k401.cur || 0), ytd:preTot.ytd != null ? preTot.ytd - (res.k401.ytd || 0) : null, lines:[preTot.src + "   (total − 401k)"] };
+    res.pre = { cur:r2((preTot.cur || 0) - (res.k401.cur || 0)), ytd:preTot.ytd != null ? r2(preTot.ytd - (res.k401.ytd || 0)) : null, lines:[preTot.src + "   (total − 401k)"] };
   } else res.pre = pack(match(F("pre")));
   // pay date
   const flat = String(fullText || "").replace(/\s+/g, " ");
   let pay = null;
-  const dm = /(?:pay|check|advice|deposit)\s*date[^0-9a-z]{0,40}(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/i.exec(flat)
+  const dm = /(?:pay|check|advice|deposit)\s*d[a-z]{2,4}\W{0,4}[^0-9]{0,40}?(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/i.exec(flat)
+          || /#\s*\d{5,}\W{0,4}(\d{1,2})\/(\d{1,2})\/(\d{4})\W{0,4}(?:normal|additional|regular|bonus|manual)/i.exec(flat)
           || /(?:pay|check|advice|deposit)\s*date[^0-9a-z]{0,40}([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})/i.exec(flat);
   if (dm){
     let y, mo, d;
