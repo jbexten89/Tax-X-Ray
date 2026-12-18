@@ -475,7 +475,7 @@ const DEFAULTS = { year:"2026", status:"single", salt_auto:true, itemize:false, 
 /* ---------- input cards (declarative) ---------- */
 const CARDS = [
   { id:"w2", title:"W-2 income", sub:"Paystub numbers, projected to Dec 31", open:true, fields:[
-    {html:`<div class="scanbox"><div class="t">Fill from your latest paystub</div><div class="note" style="margin-top:4px">Snap or pick a photo — the text is read on this phone, then you confirm each number before it's used.</div><div class="btns"><button class="btn primary full" type="button" data-act="pxrin">From Paycheck X-Ray</button><button class="btn full" type="button" data-act="pxrout">Send results to Paycheck X-Ray</button><label class="btn" for="stubFile" role="button">Scan photo</label><button class="btn" type="button" data-act="scanpaste">Paste text</button></div><div class="note" style="margin-top:6px">In Paycheck X-Ray, tap Taxes → Send to Tax X-Ray, then tap From Paycheck X-Ray here. When your inputs are set, Send results to Paycheck X-Ray, then in Paycheck X-Ray tap Get from Tax X-Ray.</div></div>`},
+    {html:`<div class="scanbox"><div class="t">Fill from your latest paystub</div><div class="note" style="margin-top:4px">Snap or pick a photo — the text is read on this phone, then you confirm each number before it's used.</div><div class="btns"><button class="btn primary full" type="button" data-act="pxrin">From Paycheck X-Ray</button><label class="btn" for="stubFile" role="button">Scan photo</label><button class="btn" type="button" data-act="scanpaste">Paste text</button></div><div class="note" style="margin-top:6px">In Paycheck X-Ray, tap Send to Tax X-Ray under W-2 preview, then tap From Paycheck X-Ray here.</div></div>`},
     ["w2_gross_ytd","Gross wages YTD","money"],
     [["w2_gross_check","Gross per paycheck","money"],["w2_periods","Paychecks left this year","int"]],
     ["w2_next_payday","Next payday (bi-weekly) — optional","date",{button:"Count"}],
@@ -1721,7 +1721,7 @@ async function pxrIn(){
   try { if (navigator.clipboard && navigator.clipboard.readText) t = await navigator.clipboard.readText(); } catch(e){ t = ""; }
   const d = pxrDecode(t);
   if (d) { showHandoff(d); return; }
-  openSheet(`<div class="banner warn" style="margin-top:4px">Nothing from Paycheck X-Ray to read<span class="sm">In Paycheck X-Ray, open Taxes and tap Send to Tax X-Ray, then come back and tap From Paycheck X-Ray. Or paste what it copied here:</span></div>
+  openSheet(`<div class="banner warn" style="margin-top:4px">Nothing from Paycheck X-Ray to read<span class="sm">In Paycheck X-Ray, tap Send to Tax X-Ray under W-2 preview, then come back and tap From Paycheck X-Ray. Or paste what it copied here:</span></div>
     <textarea id="pxrText" rows="4" style="width:100%;margin-top:10px" placeholder="PXR1:…"></textarea>
     <div class="btns"><button class="btn primary full" type="button" data-act="pxrread">Read</button><button class="btn" type="button" data-act="scanclose">Cancel</button></div>`);
 }
