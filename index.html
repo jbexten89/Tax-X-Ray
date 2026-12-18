@@ -376,6 +376,8 @@ const TAX_TABLES = {
       // OBBBA charitable rules starting 2026: non-itemizers deduct up to $1,000 / $2,000 MFJ of cash gifts;
       // itemizers lose the first 0.5% of AGI. Statutory — not re-verified against an IRS 2026 publication.
       charityNonItemizer: { single:1000, hoh:1000, mfs:1000, mfj:2000 }, charityFloorPct: .005,
+      // Medical & dental expenses: only the part above 7.5% of AGI is deductible (IRC §213(a), statutory, not indexed).
+      medicalFloorPct: .075,
       // Business mileage: 72.5¢ Jan 1–Jun 30 (IRS IR-2025-128 / Notice 2026-10, Dec 29, 2025);
       // 76¢ from Jul 1, 2026 (IRB 2026-29, reported by IFEBP Jul 14, 2026 — not read on irs.gov directly).
       mileage: { h1:.725, h2:.76 },
@@ -437,6 +439,8 @@ const TAX_TABLES = {
       overtime: { cap:{ single:12500, hoh:12500, mfj:25000, mfs:0 }, phaseoutStart:{ single:150000, hoh:150000, mfj:300000, mfs:0 }, per1000:100 },
       carLoanInterest: { cap:10000, phaseoutStart:{ single:100000, hoh:100000, mfs:100000, mfj:200000 }, per1000:200 },
       charityNonItemizer: { single:1000, hoh:1000, mfs:1000, mfj:2000 }, charityFloorPct: .005,
+      // Medical & dental expenses: only the part above 7.5% of AGI is deductible (IRC §213(a), statutory, not indexed).
+      medicalFloorPct: .075,
       // PLACEHOLDER: 2027 mileage rate not announced yet (IRS usually publishes in December).
       // Carries the 76¢ rate in effect from Jul 1, 2026 — update when the IRS notice is out.
       mileage: { h1:.76, h2:.76 },
@@ -517,7 +521,7 @@ const CARDS = [
     [["biz_mi_h1","Business miles Jan–Jun","int",{suffix:"mi"}],["biz_mi_h2","Business miles Jul–Dec","int",{suffix:"mi"}]],
     {note:"__MILEAGE_NOTE__"}
   ]},
-  { id:"oth", title:"Other income & adjustments", sub:"Interest, IRA, HSA, new 2025–2028 deductions", fields:[
+  { id:"oth", title:"Other income & adjustments", sub:"Interest, IRA, new 2025–2028 deductions", fields:[
     [["int_div","Interest & dividends","money"],["oth_inc","Other taxable income","money"]],
     ["ira","Deductible traditional IRA","money"],
     [["ot_prem","Qualified overtime premium","money"],["car_int","New-car loan interest","money"]],
@@ -530,6 +534,8 @@ const CARDS = [
     ["salt_auto","Auto-fill state & local income tax (withholding + estimates paid this year)","toggle"],
     ["salt_manual","State & local income tax paid (if auto is off)","money"],
     ["charity","Cash charitable gifts","money"],
+    ["medical","Medical & dental expenses you paid","money"],
+    {note:"Medical: only the part above 7.5% of your AGI counts, and only if you itemize. Include doctor, dental, vision, prescriptions, and health premiums paid with after-tax money. Leave out anything paid pre-tax through payroll or from your HSA, and anything insurance reimbursed."},
     {note:"SALT (state/local income + property tax) is capped. Non-itemizers can still deduct some cash gifts starting 2026; itemizers lose the first 0.5% of AGI."}
   ]},
   { id:"pay", title:"Payments & last year", sub:"Estimated payments and safe-harbor info", fields:[
@@ -577,7 +583,7 @@ function prevYearWithData(y){ return Object.keys(STORE.years).filter(k => +k < +
    clear year-to-date, estimates, bonus and what-ifs; expect the business to repeat last year;
    fill last year's tax from its estimate for the safe-harbor check. */
 const CARRY = ["status","w2_gross_check","w2_401k_check","w2_pre_check","w2_fwh_check","w2_swh_check","w2_lwh_check","w2_fwh_extra",
-  "int_div","ira","hsa","hsa_cov","hsa_55","hsa_check","hsa_er_check","kids","deps","itemize","mort","prop","salt_auto","charity",
+  "int_div","ira","hsa","hsa_cov","hsa_55","hsa_check","hsa_er_check","kids","deps","itemize","mort","prop","salt_auto","charity","medical",
   "city_res","city_work","city_credit","sd_rate","sd_base","tgt_mode","tgt_fed","tgt_oh","tgt_loc","it4_ex"];
 function seedYear(fromY, toY){
   const p = yearInputs(fromY), r = compute(p), n0 = Object.assign({}, DEFAULTS, { year:String(toY) });
@@ -702,7 +708,8 @@ function compute(St, o){
   const saltDed = Math.min(saltClaimed, saltCap);
   const charity = n(St.charity);
   const charityItem = Math.max(0, charity - F.charityFloorPct * magi);
-  const itemized = n(St.mort) + saltDed + charityItem;
+  const medicalDed = Math.max(0, n(St.medical) - F.medicalFloorPct * magi);
+  const itemized = n(St.mort) + saltDed + charityItem + medicalDed;
   const useItem = !!St.itemize;
   const deduction = useItem ? itemized : std;
   const charityStd = useItem ? 0 : Math.min(charity, F.charityNonItemizer[st]);
@@ -774,7 +781,7 @@ function compute(St, o){
   return {
     P, gross, fedWHextra, hsaPay, hsaEr, hsaOwn, hsaTotal, hsaLimit, bonus: bon.g, bonusWH: bon.f + bon.s + bon.l, k401, pre, box1, medWages, fedWH, ohWH, locWH, addlWH,
     rcpt, exp, expYtd, mileage, useCats, net, seBase, seSS, seMed, seTax, halfSE, addlMed,
-    agi, magi, std, itemized, saltClaimed, saltCap, saltDed, charityItem, charityStd, useItem, deduction, otDed, carDed,
+    agi, magi, std, itemized, medicalDed, saltClaimed, saltCap, saltDed, charityItem, charityStd, useItem, deduction, otDed, carDed,
     tiPre, qbi, qbiDed, qbiNote, taxable, incTax, credit, fedIncTax, fedTotal, fedEst, fedPaid,
     fedRate: taxable > 0 ? bracketRate(taxable, br) : 0,
     bizInc, bid, persons, exEach, exTotal, nonbizTaxable, bizTaxable, ohNonbizTax, ohBizTax, ohTax, ohEst, ohPaid,
@@ -943,6 +950,7 @@ function render(){
   L.push(line("− IRA / HSA on your own", money(n(S.ira) + n(S.hsa))));
   L.push(line("Adjusted gross income", money(r.agi), "h"));
   L.push(line(`− ${r.useItem ? "Itemized" : "Standard"} deduction`, money(r.deduction)));
+  if (r.useItem && n(S.medical)) L.push(line(`<span class="muted">Medical ${money(n(S.medical))} − 7.5% of AGI (${money(T().federal.medicalFloorPct * r.magi)})</span>`, money(r.medicalDed)));
   if (r.useItem) L.push(line(`<span class="muted">SALT ${money(r.saltClaimed)} claimed, cap ${money(r.saltCap)}</span>`, money(r.saltDed)));
   if (r.charityStd) L.push(line("− Charity (non-itemizer)", money(r.charityStd)));
   if (r.otDed) L.push(line("− Overtime deduction", money(r.otDed)));
