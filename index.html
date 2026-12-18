@@ -236,6 +236,11 @@ pre.raw{white-space:pre-wrap;word-break:break-word;font-size:12px;color:var(--mu
           <input type="range" id="wi_biz_exp" data-k="wi_biz_exp" min="0" max="15000" step="250" value="0">
         </div>
         <div class="slider">
+          <div class="hd"><span>Extra HSA this year (payroll)</span><b id="wiHSVal">$0</b></div>
+          <input type="range" id="wi_hsa" data-k="wi_hsa" min="0" max="1000" step="50" value="0">
+          <div class="sub" id="wiHSHint"></div>
+        </div>
+        <div class="slider">
           <div class="hd"><span>Extra federal withholding per paycheck</span><b id="wiFWVal">$0</b></div>
           <input type="range" id="wi_fwh" data-k="wi_fwh" min="0" max="500" step="5" value="0">
           <div class="sub" id="wiFWHint"></div>
@@ -377,6 +382,8 @@ const TAX_TABLES = {
       // 401(k) elective deferral limit $24,500 (2026) + $8,000 age-50 catch-up.
       // Limit confirmed via 2026 limits summary; catch-up amount not separately re-verified.
       k401: { limit:24500, catchUp50:8000 },
+      // HSA limits (employee + employer combined). Source: IRS Rev. Proc. 2025-19 (May 1, 2025); $1,000 age-55 catch-up is statutory (IRC §223(b)(3)).
+      hsa: { self:4400, family:8750, catchUp55:1000 },
       // Estimated-tax safe harbor (IRC §6654, statutory): pay the smaller of 90% of this year or
       // 100% of last year (110% if last year's AGI > $150k, $75k MFS). No penalty if under $1,000 owed.
       safeHarbor: { currentPct:.90, priorPct:1.00, priorPctHigh:1.10, highAgi:150000, highAgiMfs:75000, minOwed:1000 },
@@ -434,6 +441,8 @@ const TAX_TABLES = {
       // Carries the 76¢ rate in effect from Jul 1, 2026 — update when the IRS notice is out.
       mileage: { h1:.76, h2:.76 },
       // 401(k) limit $25,500 + age-50 catch-up $8,500. Source: IRS IR-2026-136 / Notice 2026-66 (Nov 12, 2026).
+      // HSA limits. Source: IRS Rev. Proc. 2026-24 (May 29, 2026); $1,000 age-55 catch-up is statutory.
+      hsa: { self:4500, family:9000, catchUp55:1000 },
       k401: { limit:25500, catchUp50:8500 },
       safeHarbor: { currentPct:.90, priorPct:1.00, priorPctHigh:1.10, highAgi:150000, highAgiMfs:75000, minOwed:1000 },
       // Form 1040-ES due dates for tax year 2027 (Jan 15, 2028 is a Saturday and Jan 17 is MLK Day → Jan 18).
@@ -457,7 +466,7 @@ const TAX_TABLES = {
 "use strict";
 const KEY = "taxxray.v1";
 const STATUSES = [["single","Single"],["mfj","Married filing jointly"],["hoh","Head of household"],["mfs","Married filing separately"]];
-const DEFAULTS = { year:"2026", status:"single", salt_auto:true, itemize:false, sd_base:"trad", wi_401k:0, wi_biz_inc:0, wi_biz_exp:0, wi_fwh:0, tgt_mode:"zero" };
+const DEFAULTS = { year:"2026", status:"single", salt_auto:true, itemize:false, sd_base:"trad", wi_401k:0, wi_biz_inc:0, wi_biz_exp:0, wi_fwh:0, wi_hsa:0, tgt_mode:"zero", hsa_cov:"self", hsa_55:"no" };
 
 /* ---------- input cards (declarative) ---------- */
 const CARDS = [
@@ -469,13 +478,24 @@ const CARDS = [
     {note:"Tap Count to fill “paychecks left” from your next payday, stepping 14 days to Dec 31."},
     [["w2_401k_ytd","401(k) YTD","money"],["w2_401k_check","401(k) per check","money"]],
     [["w2_pre_ytd","Other pre-tax YTD","money"],["w2_pre_check","Other pre-tax per check","money"]],
-    {note:"Other pre-tax = health, dental, vision, FSA or HSA through payroll. These skip FICA and city tax too; traditional 401(k) only skips income tax."},
+    {note:"Other pre-tax = health, dental, vision, FSA through payroll (HSA has its own card). These skip FICA and city tax too; traditional 401(k) only skips income tax."},
     {sub:"Withholding"},
     [["w2_fwh_ytd","Federal YTD","money"],["w2_fwh_check","Federal per check","money"]],
     ["w2_fwh_extra","Extra federal per check (W-4 line 4c)","money"],
     {note:"For extra withholding that starts with your next paycheck. If your stub's federal per check already includes it, leave this blank so it isn't counted twice."},
     [["w2_swh_ytd","Ohio YTD","money"],["w2_swh_check","Ohio per check","money"]],
     [["w2_lwh_ytd","Local YTD (city + school)","money"],["w2_lwh_check","Local per check","money"]]
+  ]},
+  { id:"hsa", title:"HSA", sub:"Health savings account", fields:[
+    [["hsa_cov","Your HDHP coverage","select",{options:[["self","Self-only"],["family","Family"]]}],["hsa_55","55 or older (+$1,000)","select",{options:[["no","No"],["yes","Yes"]]}]],
+    {sub:"Your contributions through payroll"},
+    [["hsa_ytd","HSA YTD","money"],["hsa_check","HSA per check","money"]],
+    {note:"Pre-tax through payroll: skips federal, Ohio, FICA and city tax. Keep it out of “Other pre-tax” in W-2 income."},
+    {sub:"Employer contributions"},
+    [["hsa_er_ytd","Employer HSA YTD","money"],["hsa_er_check","Employer per check","money"]],
+    {note:"Not taxed and not in your pay — counted only toward the yearly limit."},
+    {sub:"On your own"},
+    ["hsa","HSA paid outside payroll (deducted on your return)","money"]
   ]},
   { id:"bonus", title:"Upcoming bonus", sub:"Off — a bonus counts once it's on a paystub", gate:"bonus_on", fields:[
     ["bonus_on","Include an upcoming bonus","toggle"],
@@ -499,7 +519,7 @@ const CARDS = [
   ]},
   { id:"oth", title:"Other income & adjustments", sub:"Interest, IRA, HSA, new 2025–2028 deductions", fields:[
     [["int_div","Interest & dividends","money"],["oth_inc","Other taxable income","money"]],
-    [["ira","Deductible traditional IRA","money"],["hsa","HSA paid outside payroll","money"]],
+    ["ira","Deductible traditional IRA","money"],
     [["ot_prem","Qualified overtime premium","money"],["car_int","New-car loan interest","money"]],
     {note:"Overtime = only the extra “half” of time-and-a-half pay that's reported to you. Car interest = loan on a new, US-assembled personal vehicle bought after 2024. Both phase out at higher incomes."},
     [["kids","Children under 17","int"],["deps","Other dependents","int"]]
@@ -557,7 +577,7 @@ function prevYearWithData(y){ return Object.keys(STORE.years).filter(k => +k < +
    clear year-to-date, estimates, bonus and what-ifs; expect the business to repeat last year;
    fill last year's tax from its estimate for the safe-harbor check. */
 const CARRY = ["status","w2_gross_check","w2_401k_check","w2_pre_check","w2_fwh_check","w2_swh_check","w2_lwh_check","w2_fwh_extra",
-  "int_div","ira","hsa","kids","deps","itemize","mort","prop","salt_auto","charity",
+  "int_div","ira","hsa","hsa_cov","hsa_55","hsa_check","hsa_er_check","kids","deps","itemize","mort","prop","salt_auto","charity",
   "city_res","city_work","city_credit","sd_rate","sd_base","tgt_mode","tgt_fed","tgt_oh","tgt_loc","it4_ex"];
 function seedYear(fromY, toY){
   const p = yearInputs(fromY), r = compute(p), n0 = Object.assign({}, DEFAULTS, { year:String(toY) });
@@ -625,7 +645,7 @@ function compute(St, o){
   o = o || {};
   const TT = TAX_TABLES[St.year] || TAX_TABLES[Object.keys(TAX_TABLES)[0]];
   const F = TT.federal, O = TT.ohio, st = St.status || "single", mfs = st === "mfs", mfj = st === "mfj";
-  const wi = o.whatIf ? { k:n(St.wi_401k), bi:n(St.wi_biz_inc), be:n(St.wi_biz_exp), fw:n(St.wi_fwh) } : { k:0, bi:0, be:0, fw:0 };
+  const wi = o.whatIf ? { k:n(St.wi_401k), bi:n(St.wi_biz_inc), be:n(St.wi_biz_exp), fw:n(St.wi_fwh), hs:n(St.wi_hsa) } : { k:0, bi:0, be:0, fw:0, hs:0 };
   const P = Math.max(0, Math.floor(n(St.w2_periods)));
   const proj = (a, b) => n(St[a]) + n(St[b]) * P;
 
@@ -634,7 +654,11 @@ function compute(St, o){
   const bon = St.bonus_on ? { g:n(St.bonus_gross), k:n(St.bonus_401k), p:n(St.bonus_pre), f:n(St.bonus_fwh), s:n(St.bonus_swh), l:n(St.bonus_lwh) } : { g:0, k:0, p:0, f:0, s:0, l:0 };
   const gross = proj("w2_gross_ytd","w2_gross_check") + bon.g + (o.bumpWages || 0);
   const k401 = proj("w2_401k_ytd","w2_401k_check") + bon.k + wi.k;
-  const pre = proj("w2_pre_ytd","w2_pre_check") + bon.p;
+  // HSA: payroll part is pre-tax like other cafeteria deductions; employer part only counts toward the limit
+  const hsaPay = proj("hsa_ytd","hsa_check") + wi.hs, hsaEr = proj("hsa_er_ytd","hsa_er_check"), hsaOwn = n(St.hsa);
+  const hsaLimit = (TT.federal.hsa ? TT.federal.hsa[St.hsa_cov === "family" ? "family" : "self"] + (St.hsa_55 === "yes" ? TT.federal.hsa.catchUp55 : 0) : 0);
+  const hsaTotal = hsaPay + hsaEr + hsaOwn;
+  const pre = proj("w2_pre_ytd","w2_pre_check") + hsaPay + bon.p;
   const box1 = Math.max(0, gross - k401 - pre);          // federal & Ohio wages
   const medWages = Math.max(0, gross - pre);             // FICA / city wages (401k still included)
   const ssWages = Math.min(medWages, F.ssWageBase);
@@ -748,7 +772,7 @@ function compute(St, o){
   const total = fedTotal + ohTax + localTax;
   const income = Math.max(0, gross + net + intDiv + oth);
   return {
-    P, gross, fedWHextra, bonus: bon.g, bonusWH: bon.f + bon.s + bon.l, k401, pre, box1, medWages, fedWH, ohWH, locWH, addlWH,
+    P, gross, fedWHextra, hsaPay, hsaEr, hsaOwn, hsaTotal, hsaLimit, bonus: bon.g, bonusWH: bon.f + bon.s + bon.l, k401, pre, box1, medWages, fedWH, ohWH, locWH, addlWH,
     rcpt, exp, expYtd, mileage, useCats, net, seBase, seSS, seMed, seTax, halfSE, addlMed,
     agi, magi, std, itemized, saltClaimed, saltCap, saltDed, charityItem, charityStd, useItem, deduction, otDed, carDed,
     tiPre, qbi, qbiDed, qbiNote, taxable, incTax, credit, fedIncTax, fedTotal, fedEst, fedPaid,
@@ -794,7 +818,7 @@ function buildInputs(){
   }).join("");
   $("year").innerHTML = Object.keys(TAX_TABLES).map(y => `<option value="${y}" ${S.year === y ? "selected" : ""}>${esc(TAX_TABLES[y].label || y)}</option>`).join("");
   $("status").innerHTML = STATUSES.map(([v,t]) => `<option value="${v}" ${S.status === v ? "selected" : ""}>${t}</option>`).join("");
-  ["wi_401k","wi_biz_inc","wi_biz_exp","wi_fwh"].forEach(k => { $(k).value = n(S[k]); });
+  ["wi_401k","wi_biz_inc","wi_biz_exp","wi_fwh","wi_hsa"].forEach(k => { $(k).value = n(S[k]); });
   ["tgt_fed","tgt_oh","tgt_loc","it4_ex"].forEach(k => { $(k).value = S[k] == null ? "" : S[k]; });
 }
 
@@ -817,12 +841,13 @@ function render(){
   const c = CARDS.reduce((m, x) => (m[x.id] = x.sub, m), {});
   const bc = $("card-bonus"); if (bc) bc.classList.toggle("gate-off", !S.bonus_on);
   set("bonus", S.bonus_on ? (r.bonus ? `On · ${money(r.bonus)} bonus · ${money(r.bonusWH)} withheld` : "On · enter or scan the bonus") : c.bonus);
+  set("hsa", (r.hsaTotal) > 0 ? `${money(r.hsaTotal)} of ${money(r.hsaLimit)} limit · ${money(Math.max(0, r.hsaLimit - (r.hsaTotal)))} room left` : c.hsa);
   set("w2", r.gross > 0 ? `Full year ${money(r.gross)} · taxable ${money(r.box1)} · fed WH ${money(r.fedWH)}` : c.w2);
   set("biz", r.rcpt || r.exp ? `Net profit ${money(r.net)}${r.useCats ? " · using categories" : ""}${r.mileage ? " · mileage " + money(r.mileage) : ""}` : c.biz);
   set("ded", `${r.useItem ? "Itemizing" : "Standard"} · itemized ${money(r.itemized)} vs standard ${money(r.std)}`);
   set("pay", (r.fedEst || r.ohEst) ? `Federal est. ${money(r.fedEst)} · Ohio est. ${money(r.ohEst)}` : c.pay);
   set("loc", (r.cityTax || r.sdTax) ? `City ${money(r.cityTax)} · school ${money(r.sdTax)}` : c.loc);
-  set("oth", (r.agi && (n(S.int_div)||n(S.oth_inc)||n(S.ira)||n(S.hsa)||r.otDed||r.carDed||n(S.kids)||n(S.deps))) ? `AGI ${money(r.agi)}` : c.oth);
+  set("oth", (r.agi && (n(S.int_div)||n(S.oth_inc)||n(S.ira)||r.otDed||r.carDed||n(S.kids)||n(S.deps))) ? `AGI ${money(r.agi)}` : c.oth);
 
   $("emptyState").hidden = r.hasData;
   $("summaryBody").hidden = !r.hasData;
@@ -858,7 +883,8 @@ function render(){
   const kLimit = F.k401.limit + F.k401.catchUp50;
   if (r.qbiNote === "phase") W.push(`<div class="banner warn">QBI deduction is phasing out<span class="sm">Taxable income is above ${money(F.qbi.threshold[st])}. With no employees or business property, the 20% deduction shrinks to zero by ${money(F.qbi.phaseInEnd[st])}. This estimate applies that phase-out.</span></div>`);
   if (r.qbiNote === "over") W.push(`<div class="banner warn">Over the QBI income limit<span class="sm">Taxable income is above ${money(F.qbi.phaseInEnd[st])}, so the 20% QBI deduction is limited to the minimum. Wages paid or business property could change this.</span></div>`);
-  if (r.k401 - n(S.wi_401k) > kLimit) W.push(`<div class="banner warn">401(k) projection is over the limit<span class="sm">Projected ${money(r.k401 - n(S.wi_401k))} vs ${money(kLimit)} (${S.year} limit including age-50 catch-up). Check your per-check amount or paychecks left.</span></div>`);
+  if (r.hsaTotal > r.hsaLimit + 0.5 && r.hsaLimit) W.push(`<div class="banner warn">HSA projection is over the limit<span class="sm">You + employer + on your own: ${money(r.hsaTotal)} vs the ${S.year} ${S.hsa_cov === "family" ? "family" : "self-only"} limit of ${money(r.hsaLimit)}. Lower your per-check amount — excess contributions are taxed and penalized.</span></div>`);
+  if (r.k401 > kLimit) W.push(`<div class="banner warn">401(k) projection is over the limit<span class="sm">Projected ${money(r.k401)} vs ${money(kLimit)} (${S.year} limit including age-50 catch-up). Check your per-check amount or paychecks left.</span></div>`);
   if (r.net < 0) W.push(`<div class="info">The business shows a ${money(-r.net)} loss. It offsets other income here; no SE tax or QBI deduction applies.</div>`);
   if (r.gross > 0 && !n(S.city_res) && !n(S.city_work) && !n(S.sd_rate)) W.push(`<div class="info">No city or school district rates entered yet — local tax shows $0. Add them under Inputs → Local taxes.</div>`);
   if (T().notice) W.unshift(`<div class="info">${esc(T().notice)}</div>`);
@@ -867,11 +893,17 @@ function render(){
   // what-if
   const baseK = r.k401;
   const room = Math.max(0, kLimit - baseK);
-  const kMax = Math.max(1000, Math.ceil(room / 250) * 250);
-  const ks = $("wi_401k"); ks.max = kMax; if (n(S.wi_401k) > kMax){ S.wi_401k = kMax; ks.value = kMax; }
+  const kMax = Math.max(0, Math.floor(room / 250) * 250);
+  const ks = $("wi_401k"); ks.max = kMax; ks.disabled = kMax <= 0; if (n(S.wi_401k) > kMax){ S.wi_401k = kMax; ks.value = kMax; }
   $("wiKVal").textContent = money(n(S.wi_401k));
   $("wiKHint").textContent = `Room left: ${money(room)} (${money(F.k401.limit)} + ${money(F.k401.catchUp50)} catch-up at 50+). Spread over ${r.P || 0} paycheck${r.P === 1 ? "" : "s"}: ${r.P ? money(n(S.wi_401k) / r.P) + " each" : "—"}. Catch-up for higher earners may have to be Roth, which wouldn't cut tax.`;
   $("wiBIVal").textContent = money(n(S.wi_biz_inc));
+  const hsRoom = Math.max(0, r.hsaLimit - (r.hsaTotal)), hsMax = Math.floor(hsRoom / 50) * 50, hs = $("wi_hsa");
+  hs.max = Math.max(hsMax, 0); hs.disabled = hsMax <= 0; if (n(S.wi_hsa) > hsMax){ S.wi_hsa = hsMax; hs.value = hsMax; }
+  $("wiHSVal").textContent = money(n(S.wi_hsa));
+  $("wiHSHint").textContent = r.hsaLimit
+    ? `Room left: ${money(hsRoom)} of the ${money(r.hsaLimit)} limit (you + employer). Over ${r.P || 0} paycheck${r.P === 1 ? "" : "s"}: ${r.P ? money(n(S.wi_hsa) / r.P) + " each" : "—"}. Through payroll it also skips FICA and city tax.`
+    : "";
   $("wiBEVal").textContent = money(n(S.wi_biz_exp));
   // extra federal withholding: slider reaches a bit past what zeroes the federal balance
   const fs = $("wi_fwh");
@@ -901,13 +933,14 @@ function render(){
   L.push(line(`<span class="muted">Paychecks left × per-check</span>`, String(r.P)));
   if (r.bonus) L.push(line(`<span class="muted">Includes upcoming bonus</span>`, money(r.bonus)));
   L.push(line("− 401(k) and pre-tax", money(r.k401 + r.pre)));
+  if (r.hsaPay) L.push(line(`<span class="muted">Includes HSA through payroll</span>`, money(r.hsaPay)));
   L.push(line("Federal wages (Box 1)", money(r.box1)));
   L.push(line("Business receipts", money(r.rcpt), "h"));
   L.push(line("− Business expenses", money(r.exp)));
   L.push(line("Net profit (Schedule C)", money(r.net)));
   L.push(line("+ Interest, dividends, other", money(n(S.int_div) + n(S.oth_inc))));
   L.push(line("− Half of SE tax", money(r.halfSE)));
-  L.push(line("− IRA / HSA", money(n(S.ira) + n(S.hsa))));
+  L.push(line("− IRA / HSA on your own", money(n(S.ira) + n(S.hsa))));
   L.push(line("Adjusted gross income", money(r.agi), "h"));
   L.push(line(`− ${r.useItem ? "Itemized" : "Standard"} deduction`, money(r.deduction)));
   if (r.useItem) L.push(line(`<span class="muted">SALT ${money(r.saltClaimed)} claimed, cap ${money(r.saltCap)}</span>`, money(r.saltDed)));
@@ -1138,9 +1171,12 @@ const STUB_FIELDS = [
     exc:/gross|\bnet\b|taxable|filing|address/i },
   { key:"k401",  label:"401(k) deferral",     cur:"w2_401k_check",  ytd:"w2_401k_ytd", sum:true,
     inc:/40[1l]\s*\(?\s*k/i, exc:/roth|ma[tr]?ch|employer|\ber\b|pension|safe|harbor|co\.?\s*contr|loan|after[-\s]?tax/i },
-  { key:"pre",   label:"Other pre-tax (health, dental, vision, HSA…)", cur:"w2_pre_check", ytd:"w2_pre_ytd", sum:true,
-    inc:/medical|dental|vision|health|\bmed\b|\bhsa\b|\bfsa\b|sec(?:tion)?\s*125|cafeteria|\bdep(?:endent)?\s*care/i,
-    exc:/medicare|fica|employer|\ber\b|imputed|taxable|life|disab|\bstd\b|\bltd\b|gross|\bnet\b|after[-\s]?tax|cost/i }
+  { key:"hsa",   label:"HSA (you)", cur:"hsa_check", ytd:"hsa_ytd", sum:true,
+    inc:/\bhsa\b|health\s*sav/i, exc:/\ber\b|employer|cost|match|seed/i },
+  { key:"hsaer", label:"HSA (employer)", cur:"hsa_er_check", ytd:"hsa_er_ytd", sum:true },
+  { key:"pre",   label:"Other pre-tax (health, dental, vision…)", cur:"w2_pre_check", ytd:"w2_pre_ytd", sum:true,
+    inc:/medical|dental|vision|health|\bmed\b|\bfsa\b|sec(?:tion)?\s*125|cafeteria|\bdep(?:endent)?\s*care/i,
+    exc:/medicare|fica|employer|\ber\b|imputed|taxable|life|disab|\bstd\b|\bltd\b|gross|\bnet\b|after[-\s]?tax|cost|\bhsa\b|health\s*sav/i }
 ];
 // Section headers on a statement. Rows under memo/employer sections are employer-paid → ignored.
 const SECTION_RE = /^\W*(e?arnings|t?axable\s*benef\w*|imputed\s*income|m?emo(?:\s*info\w*)?|i?nformation|employer\s*(?:paid|contrib\w*|benefits?)|(?:pre[-\s]?)?tax\s*deduct\w*|post[-\s]?tax\s*deduct\w*|after[-\s]?tax\s*deduct\w*|deductions|t?axes|net\s*pay)\b/i;
@@ -1352,9 +1388,15 @@ function extractFields(rows, fullText){
   });
   res.lwh = pack(lw);
   // other pre-tax: the Pre-Tax Deductions total minus 401(k) when the stub has that total; otherwise sum the items
+  // HSA: your payroll deduction (not under Memo) and the employer's (listed under Memo / employer-paid)
+  res.hsa = pack(match(F("hsa")));
+  res.hsaer = pack(rows.filter(r => has(r) && !r.header && /\bhsa\b|health\s*sav/i.test(r.label || "") && (r.sec === "memo" || /\ber\b|employer/i.test(r.label || ""))));
   const preTot = rows.find(r => r.header && r.sec === "pretax" && has(r)) ? secTotal("pretax", true) : null;
-  if (preTot && res.k401){
-    res.pre = { cur:r2((preTot.cur || 0) - (res.k401.cur || 0)), ytd:preTot.ytd != null ? r2(preTot.ytd - (res.k401.ytd || 0)) : null, lines:[preTot.src + "   (total − 401k)"] };
+  if (preTot && (res.k401 || res.hsa)){
+    const k = res.k401 || { cur:0, ytd:0 }, s = res.hsa || { cur:0, ytd:0 };
+    res.pre = { cur:r2((preTot.cur || 0) - (k.cur || 0) - (s.cur || 0)),
+                ytd:preTot.ytd != null ? r2(preTot.ytd - (k.ytd || 0) - (s.ytd || 0)) : null,
+                lines:[preTot.src + `   (total − 401k${res.hsa ? " − HSA" : ""})`] };
   } else res.pre = pack(match(F("pre")));
   // pay date
   const flat = String(fullText || "").replace(/\s+/g, " ");
@@ -1603,11 +1645,13 @@ function showReview(text, colRows){
   const P = parseStub(text, colRows);
   SCAN.parsed = P;
   const found = STUB_FIELDS.filter(f => P[f.key]).length;
+  const optional = k => k === "hsa" || k === "hsaer";   // not every stub has an HSA
+  const shown = STUB_FIELDS.filter(f => P[f.key] || !optional(f.key)).length;
   const v = x => x == null ? "" : (Math.round(x * 100) / 100).toFixed(2);
   const rows = STUB_FIELDS.map(f => {
     const r = P[f.key];
     return `<div class="rv${r ? "" : " off"}" data-rv="${f.key}">
-      <div class="rv-hd"><label><input type="checkbox" data-use="${f.key}" ${r ? "checked" : ""}><span>${f.label}</span></label>${r ? (r.ytd == null ? `<span class="miss">YTD not read</span>` : (r.cur == null ? `<span class="miss">this check not read</span>` : "")) : `<span class="miss">not found</span>`}</div>
+      <div class="rv-hd"><label><input type="checkbox" data-use="${f.key}" ${r ? "checked" : ""}><span>${f.label}</span></label>${r ? (r.ytd == null ? `<span class="miss">YTD not read</span>` : (r.cur == null ? `<span class="miss">this check not read</span>` : "")) : (optional(f.key) ? `<span class="miss" style="color:var(--muted)">none on stub</span>` : `<span class="miss">not found</span>`)}</div>
       <div class="row2" style="margin-top:8px">
         <label class="field" style="margin:0"><span class="lbl">This check</span><span class="inp has-pre"><span class="affix">$</span><input type="text" inputmode="decimal" data-sv="${f.key}:cur" value="${v(r && r.cur)}" placeholder="0.00"></span></label>
         <label class="field" style="margin:0"><span class="lbl">Year to date</span><span class="inp has-pre"><span class="affix">$</span><input type="text" inputmode="decimal" data-sv="${f.key}:ytd" value="${v(r && r.ytd)}" placeholder="0.00"></span></label>
@@ -1619,7 +1663,7 @@ function showReview(text, colRows){
   const left = nextPay ? countPaychecks(nextPay, S.year) : null;
   openSheet(`
     ${SCAN.thumb ? `<img class="thumb" src="${SCAN.thumb}" alt="Paystub photo">` : ""}
-    <div class="${found >= 4 ? "banner ok" : "banner warn"}" style="margin-top:12px">${found} of ${STUB_FIELDS.length} lines found<span class="sm">${found >= 4 ? "Check each number against your stub, fix anything off, then apply." : "Fill in what's missing from your stub, or retake the photo flat, well lit and straight on."}</span></div>
+    <div class="${found >= 4 ? "banner ok" : "banner warn"}" style="margin-top:12px">${found} of ${shown} lines found<span class="sm">${found >= 4 ? "Check each number against your stub, fix anything off, then apply." : "Fill in what's missing from your stub, or retake the photo flat, well lit and straight on."}</span></div>
     ${rows}
     <div class="rv">
       <div class="rv-hd"><label><input type="checkbox" data-use="pay" ${P.payDate ? "checked" : ""}><span>Pay date → paychecks left</span></label>${P.payDate ? "" : `<span class="miss">not found</span>`}</div>
@@ -1841,8 +1885,8 @@ document.addEventListener("click", e => {
   } else if (act === "scanclose"){
     closeSheet();
   } else if (act === "resetwi"){
-    S.wi_401k = 0; S.wi_biz_inc = 0; S.wi_biz_exp = 0; S.wi_fwh = 0;
-    ["wi_401k","wi_biz_inc","wi_biz_exp","wi_fwh"].forEach(k => { $(k).value = 0; }); save(); render();
+    S.wi_401k = 0; S.wi_biz_inc = 0; S.wi_biz_exp = 0; S.wi_fwh = 0; S.wi_hsa = 0;
+    ["wi_401k","wi_biz_inc","wi_biz_exp","wi_fwh","wi_hsa"].forEach(k => { $(k).value = 0; }); save(); render();
   } else if (act === "copyprev"){
     const from = prevYearWithData(S.year);
     if (from && confirm(`Replace your ${S.year} inputs with a fresh start from ${from}? Anything you entered for ${S.year} is lost.`)){
