@@ -462,7 +462,7 @@ const DEFAULTS = { year:"2026", status:"single", salt_auto:true, itemize:false, 
 /* ---------- input cards (declarative) ---------- */
 const CARDS = [
   { id:"w2", title:"W-2 income", sub:"Paystub numbers, projected to Dec 31", open:true, fields:[
-    {html:`<div class="scanbox"><div class="t">Fill from your latest paystub</div><div class="note" style="margin-top:4px">Snap or pick a photo — the text is read on this phone, then you confirm each number before it's used.</div><div class="btns"><label class="btn primary" for="stubFile" role="button">Scan photo</label><button class="btn" type="button" data-act="scanpaste">Paste text</button></div></div>`},
+    {html:`<div class="scanbox"><div class="t">Fill from your latest paystub</div><div class="note" style="margin-top:4px">Snap or pick a photo — the text is read on this phone, then you confirm each number before it's used.</div><div class="btns"><button class="btn primary full" type="button" data-act="pxrin">From Paycheck X-Ray</button><label class="btn" for="stubFile" role="button">Scan photo</label><button class="btn" type="button" data-act="scanpaste">Paste text</button></div><div class="note" style="margin-top:6px">In Paycheck X-Ray, tap Taxes → Send to Tax X-Ray, then tap From Paycheck X-Ray here.</div></div>`},
     ["w2_gross_ytd","Gross wages YTD","money"],
     [["w2_gross_check","Gross per paycheck","money"],["w2_periods","Paychecks left this year","int"]],
     ["w2_next_payday","Next payday (bi-weekly) — optional","date",{button:"Count"}],
@@ -1634,6 +1634,44 @@ function showReview(text, colRows){
     </div>
     <details style="margin-top:14px"><summary class="note" style="cursor:pointer">Show what was read (${P.lineCount} rows${P.mode === "columns" ? ", matched by column" : ""})</summary><pre class="raw">${esc(P.rowsText)}</pre></details>`);
 }
+/* ---------- from Paycheck X-Ray: exact year-to-date and per-check numbers from its stored stubs ---------- */
+function pxrDecode(t){
+  const m = /PXR1:([A-Za-z0-9_\-]+)/.exec(String(t || "")); if (!m) return null;
+  try { const b = m[1].replace(/-/g, "+").replace(/_/g, "/"); const d = JSON.parse(decodeURIComponent(escape(atob(b))));
+    return d && d.app === "Paycheck X-Ray" && d.year && d.f ? d : null; } catch(e){ return null; }
+}
+function showHandoff(d){
+  if (String(d.year) !== S.year){ if (!TAX_TABLES[d.year]){ toast(`Tax X-Ray has no ${d.year} tax tables yet`); return; } switchYear(d.year); }
+  const v = x => x == null ? "" : (Math.round(x * 100) / 100).toFixed(2);
+  const rows = STUB_FIELDS.map(f => { const r = d.f[f.key];
+    return `<div class="rv${r ? "" : " off"}" data-rv="${f.key}">
+      <div class="rv-hd"><label><input type="checkbox" data-use="${f.key}" ${r ? "checked" : ""}><span>${f.label}</span></label></div>
+      <div class="row2" style="margin-top:8px">
+        <label class="field" style="margin:0"><span class="lbl">Per check</span><span class="inp has-pre"><span class="affix">$</span><input type="text" inputmode="decimal" data-sv="${f.key}:cur" value="${v(r && r.cur)}" placeholder="0.00"></span></label>
+        <label class="field" style="margin:0"><span class="lbl">Year to date</span><span class="inp has-pre"><span class="affix">$</span><input type="text" inputmode="decimal" data-sv="${f.key}:ytd" value="${v(r && r.ytd)}" placeholder="0.00"></span></label>
+      </div></div>`; }).join("");
+  const nextPay = d.payDate ? addDays(d.payDate, 14) : "", left = nextPay ? countPaychecks(nextPay, S.year) : null;
+  const bon = n(d.bonusYtd) > 0 && S.bonus_on;
+  openSheet(`
+    <div class="banner ok" style="margin-top:4px">From Paycheck X-Ray<span class="sm">${esc(d.stubs)} ${S.year} stub${d.stubs === 1 ? "" : "s"} through ${fmtDate(d.asOf)}. Year to date is exact from your stubs, taxable benefits included; per check is your latest regular check (${fmtDate(d.payDate)}).</span></div>
+    ${rows}
+    <div class="rv">
+      <div class="rv-hd"><label><input type="checkbox" data-use="pay" ${d.payDate ? "checked" : ""}><span>Pay date → paychecks left</span></label></div>
+      <label class="field"><span class="lbl">Latest regular payday</span><input type="date" data-sv="pay:date" value="${d.payDate || ""}"></label>
+      <div class="note">${d.payDate ? `Next payday ${fmtDate(nextPay)} → ${left} paycheck${left === 1 ? "" : "s"} left in ${S.year}.` : ""}</div>
+    </div>
+    ${bon ? `<div class="rv"><div class="rv-hd"><label><input type="checkbox" data-use="bonusoff" checked><span>Turn off the planned bonus</span></label></div><div class="note">${money(n(d.bonusYtd))} of bonus is already paid and counted in year to date, so the planned bonus would count it twice.</div></div>` : ""}
+    <div class="btns"><button class="btn primary full" type="button" data-act="scanapply">Apply to W-2 income</button><button class="btn" type="button" data-act="scanclose">Cancel</button></div>`);
+}
+async function pxrIn(){
+  let t = "";
+  try { if (navigator.clipboard && navigator.clipboard.readText) t = await navigator.clipboard.readText(); } catch(e){ t = ""; }
+  const d = pxrDecode(t);
+  if (d) { showHandoff(d); return; }
+  openSheet(`<div class="banner warn" style="margin-top:4px">Nothing from Paycheck X-Ray to read<span class="sm">In Paycheck X-Ray, open Taxes and tap Send to Tax X-Ray, then come back and tap From Paycheck X-Ray. Or paste what it copied here:</span></div>
+    <textarea id="pxrText" rows="4" style="width:100%;margin-top:10px" placeholder="PXR1:…"></textarea>
+    <div class="btns"><button class="btn primary full" type="button" data-act="pxrread">Read</button><button class="btn" type="button" data-act="scanclose">Cancel</button></div>`);
+}
 function applyScan(){
   const body = $("scanBody"); let applied = 0;
   const val = sel => { const el = body.querySelector(`[data-sv="${sel}"]`); return el ? el.value.trim() : ""; };
@@ -1644,6 +1682,7 @@ function applyScan(){
     if (c !== ""){ S[f.cur] = String(n(c)); applied++; }
     if (y !== ""){ S[f.ytd] = String(n(y)); applied++; }
   });
+  const bo = body.querySelector(`[data-use="bonusoff"]`); if (bo && bo.checked) S.bonus_on = false;
   const pu = body.querySelector(`[data-use="pay"]`), pd = val("pay:date");
   let note = "";
   if (pu && pu.checked && parseDate(pd)){
@@ -1773,6 +1812,10 @@ document.addEventListener("click", e => {
     applyBonus();
   } else if (act === "scanapply"){
     applyScan();
+  } else if (act === "pxrin"){
+    pxrIn();
+  } else if (act === "pxrread"){
+    const d = pxrDecode(($("pxrText") || {}).value); if (d) showHandoff(d); else toast("That isn't from Paycheck X-Ray");
   } else if (act === "scanclose"){
     closeSheet();
   } else if (act === "resetwi"){
@@ -1829,6 +1872,8 @@ $("importFile").addEventListener("change", e => {
 
 /* ---------- start ---------- */
 load(); buildInputs(); render();
+/* opened from Paycheck X-Ray's link: read its numbers, then drop them from the address */
+{ const d = pxrDecode(decodeURIComponent(location.hash || "")); if (d){ history.replaceState(null, "", location.pathname + location.search); showHandoff(d); } }
 showTab(compute(S).hasData ? "summary" : "inputs");
 window.__taxxray = { compute, parseStub, parseBonus, TAX_TABLES, seedYear };
 })();
