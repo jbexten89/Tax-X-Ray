@@ -104,6 +104,9 @@ input[type=checkbox][role=switch]:checked::after{transform:translateX(20px)}
 .btn{min-height:48px;border-radius:12px;border:1px solid var(--border2);background:var(--panel2);color:var(--text);font:inherit;font-weight:700;font-size:15px;padding:0 16px;cursor:pointer;white-space:nowrap}
 label.btn{display:inline-flex;align-items:center;justify-content:center;-webkit-user-select:none;user-select:none}
 .card.gate-off .gate{display:none}
+.yearbar .yb-hd{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.yearbar .yb-t{font-weight:700;font-size:17px}
+.yearbar .yb-yrs{font-size:12px;color:var(--muted)}
 .seg{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;background:var(--field);border:1px solid var(--border);border-radius:12px;padding:4px;margin:12px 0 4px}
 .seg button{min-height:42px;border:none;border-radius:9px;background:none;color:var(--muted);font:inherit;font-weight:700;font-size:14px;cursor:pointer}
 .seg button[aria-checked=true]{background:var(--panel2);color:var(--mint);box-shadow:inset 0 0 0 1px var(--border2)}
@@ -252,6 +255,7 @@ pre.raw{white-space:pre-wrap;word-break:break-word;font-size:12px;color:var(--mu
 
   <!-- ============ INPUTS ============ -->
   <section class="tab" id="tab-inputs" role="tabpanel" hidden>
+    <div class="panel yearbar" id="yearBar"></div>
     <div id="cards"></div>
     <div class="panel">
       <div class="eyebrow">Your data</div>
@@ -429,8 +433,7 @@ const TAX_TABLES = {
       // PLACEHOLDER: 2027 mileage rate not announced yet (IRS usually publishes in December).
       // Carries the 76¢ rate in effect from Jul 1, 2026 — update when the IRS notice is out.
       mileage: { h1:.76, h2:.76 },
-      // PROJECTED: 401(k) limit $25,500 and age-50 catch-up $8,500 per Milliman/Marsh forecasts (401k Specialist, Oct 20, 2026).
-      // IRS notice expected mid-November 2026 — update when published.
+      // 401(k) limit $25,500 + age-50 catch-up $8,500. Source: IRS IR-2026-136 / Notice 2026-66 (Nov 12, 2026).
       k401: { limit:25500, catchUp50:8500 },
       safeHarbor: { currentPct:.90, priorPct:1.00, priorPctHigh:1.10, highAgi:150000, highAgiMfs:75000, minOwed:1000 },
       // Form 1040-ES due dates for tax year 2027 (Jan 15, 2028 is a Saturday and Jan 17 is MLK Day → Jan 18).
@@ -446,7 +449,7 @@ const TAX_TABLES = {
       estDue: ["2027-04-15","2027-06-15","2027-09-15","2028-01-18"]
     },
     // Shown in the app while any 2027 figure is still a placeholder.
-    notice: "2027 Ohio rates, the 401(k) limit and the mileage rate aren't official yet — this year uses carried-over or projected values."
+    notice: "2027 Ohio rates and the mileage rate aren't official yet — this year uses 2026 Ohio figures and the current 76¢ mileage rate."
   }
 };
 
@@ -530,13 +533,73 @@ const CARDS = [
   ]}
 ];
 
-/* ---------- state ---------- */
+/* ---------- state: each tax year keeps its own inputs ----------
+   Stored as { v:2, year:"<active>", years:{ "2026":{…}, "2027":{…} } }.
+   S is the active year's inputs. Older single-set saves are moved under their year. */
 let S = Object.assign({}, DEFAULTS);
-function load(){
-  try { const raw = localStorage.getItem(KEY); if (raw){ const o = JSON.parse(raw); if (o && typeof o === "object") S = Object.assign({}, DEFAULTS, o); } } catch(e){}
-  if (!TAX_TABLES[S.year]) S.year = Object.keys(TAX_TABLES).slice(-1)[0];
+let STORE = { v:2, year:DEFAULTS.year, years:{} };
+function toStore(o){
+  if (o && o.v === 2 && o.years && typeof o.years === "object") return { v:2, year:String(o.year || DEFAULTS.year), years:o.years };
+  if (o && typeof o === "object"){ const y = String(o.year || DEFAULTS.year); return { v:2, year:y, years:{ [y]:o } }; }
+  return { v:2, year:DEFAULTS.year, years:{} };
 }
-function save(){ try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e){} }
+function yearInputs(y){ return Object.assign({}, DEFAULTS, STORE.years[y] || {}, { year:String(y) }); }
+function load(){
+  try { const raw = localStorage.getItem(KEY); if (raw) STORE = toStore(JSON.parse(raw)); } catch(e){}
+  if (!TAX_TABLES[STORE.year]) STORE.year = Object.keys(TAX_TABLES).slice(-1)[0];
+  S = yearInputs(STORE.year);
+}
+function save(){ STORE.years[S.year] = S; STORE.year = S.year; try { localStorage.setItem(KEY, JSON.stringify(STORE)); } catch(e){} }
+function yearHasData(y){ return !!STORE.years[y] && compute(yearInputs(y)).hasData; }
+function prevYearWithData(y){ return Object.keys(STORE.years).filter(k => +k < +y && yearHasData(k)).sort((a,b) => b - a)[0] || null; }
+
+/* Start a new year from an earlier one: keep the per-paycheck amounts, rates and settings;
+   clear year-to-date, estimates, bonus and what-ifs; expect the business to repeat last year;
+   fill last year's tax from its estimate for the safe-harbor check. */
+const CARRY = ["status","w2_gross_check","w2_401k_check","w2_pre_check","w2_fwh_check","w2_swh_check","w2_lwh_check","w2_fwh_extra",
+  "int_div","ira","hsa","kids","deps","itemize","mort","prop","salt_auto","charity",
+  "city_res","city_work","city_credit","sd_rate","sd_base","tgt_mode","tgt_fed","tgt_oh","tgt_loc","it4_ex"];
+function seedYear(fromY, toY){
+  const p = yearInputs(fromY), r = compute(p), n0 = Object.assign({}, DEFAULTS, { year:String(toY) });
+  CARRY.forEach(k => { if (p[k] !== undefined) n0[k] = p[k]; });
+  if (r.rcpt) n0.biz_rcpt_rest = String(Math.round(r.rcpt));
+  if (r.exp) n0.biz_exp_rest = String(Math.round(r.exp));
+  // roll the bi-weekly payday into the new year and count its paychecks
+  let d = parseDate(p.w2_next_payday);
+  if (d){ while (d.getFullYear() < +toY) d.setDate(d.getDate() + 14);
+    if (d.getFullYear() === +toY){ n0.w2_next_payday = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; n0.w2_periods = String(countPaychecks(n0.w2_next_payday, toY)); } }
+  if (!n0.w2_periods) n0.w2_periods = "26";
+  if (+toY === +fromY + 1 && r.hasData){
+    n0.prior_fed = String(Math.round(r.fedTotal)); n0.prior_agi = String(Math.round(r.agi)); n0.prior_oh = String(Math.round(r.ohTax));
+    n0.prior_from_est = true;
+  }
+  n0.seeded_from = String(fromY);
+  return n0;
+}
+function switchYear(y){
+  y = String(y);
+  if (STORE.years[y]) S = yearInputs(y);
+  else {
+    const from = prevYearWithData(y);
+    S = from ? seedYear(from, y) : Object.assign({}, DEFAULTS, { year:y });
+    if (from) setTimeout(() => toast(`Started ${y} from your ${from} numbers — year-to-date cleared`), 50);
+  }
+  save(); buildInputs(); render();
+}
+function renderYearBar(){
+  const y = S.year, from = prevYearWithData(y);
+  const saved = Object.keys(STORE.years).filter(k => yearHasData(k)).sort();
+  const notes = [];
+  if (S.seeded_from) notes.push(`Started from your ${esc(S.seeded_from)} numbers: per-paycheck amounts, rates and settings carried over; year-to-date, estimated payments and the bonus cleared; business set to repeat ${esc(S.seeded_from)}.`);
+  if (S.prior_from_est) notes.push(`“Last year” tax under Payments is your ${+y - 1} <i>estimate</i> — replace it with your filed return.`);
+  $("yearBar").innerHTML = `<div class="yb-hd"><span class="yb-t">${esc(y)} inputs</span><span class="yb-yrs">${saved.length ? "Saved: " + saved.map(esc).join(", ") : "Nothing saved yet"}</span></div>
+    <p class="note">Each tax year keeps its own numbers. Switch years at the top.</p>
+    ${notes.map(t => `<p class="note">${t}</p>`).join("")}
+    <div class="btns">
+      ${from ? `<button class="btn" type="button" data-act="copyprev">Restart from ${esc(from)}</button>` : ""}
+      <button class="btn danger${from ? "" : " full"}" type="button" data-act="clearyear">Clear ${esc(y)}</button>
+    </div>`;
+}
 
 /* ---------- helpers ---------- */
 const $ = id => document.getElementById(id);
@@ -874,6 +937,7 @@ function render(){
   $("lines").innerHTML = L.join("");
 
   renderPlanner(r);
+  renderYearBar();
   renderW4(r);
 }
 
@@ -1676,8 +1740,9 @@ function showTab(name){
 function onField(e){
   const el = e.target, k = el.dataset && el.dataset.k;
   if (!k) return;
+  if (k === "year"){ if (el.value !== S.year){ save(); switchYear(el.value); } return; }
   S[k] = el.type === "checkbox" ? el.checked : el.value;
-  if (k === "year"){ buildInputs(); }
+  if (/^prior_/.test(k)) delete S.prior_from_est;   // typed in from the filed return
   save(); render();
 }
 document.addEventListener("input", onField);
@@ -1713,15 +1778,25 @@ document.addEventListener("click", e => {
   } else if (act === "resetwi"){
     S.wi_401k = 0; S.wi_biz_inc = 0; S.wi_biz_exp = 0; S.wi_fwh = 0;
     ["wi_401k","wi_biz_inc","wi_biz_exp","wi_fwh"].forEach(k => { $(k).value = 0; }); save(); render();
+  } else if (act === "copyprev"){
+    const from = prevYearWithData(S.year);
+    if (from && confirm(`Replace your ${S.year} inputs with a fresh start from ${from}? Anything you entered for ${S.year} is lost.`)){
+      S = seedYear(from, S.year); save(); buildInputs(); render(); toast(`Restarted ${S.year} from ${from}`);
+    }
+  } else if (act === "clearyear"){
+    if (confirm(`Erase all ${S.year} inputs? Other years are kept.`)){
+      S = Object.assign({}, DEFAULTS, { year:S.year }); save(); buildInputs(); render(); toast(`${S.year} cleared`);
+    }
   } else if (act === "export"){
-    const blob = new Blob([JSON.stringify({ app:"tax-xray", version:1, exported:new Date().toISOString(), data:S }, null, 2)], { type:"application/json" });
-    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `tax-xray-${S.year}-${todayStr()}.json`;
+    save();
+    const blob = new Blob([JSON.stringify({ app:"tax-xray", version:2, exported:new Date().toISOString(), data:STORE }, null, 2)], { type:"application/json" });
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `tax-xray-all-years-${todayStr()}.json`;
     document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
   } else if (act === "import"){
     $("importFile").click();
   } else if (act === "reset"){
-    if (confirm("Erase every number in Tax X-Ray on this device? Export a backup first if you might want them.")){
-      S = Object.assign({}, DEFAULTS); try { localStorage.removeItem(KEY); } catch(err){}
+    if (confirm("Erase every number for every year in Tax X-Ray on this device? Export a backup first if you might want them.")){
+      S = Object.assign({}, DEFAULTS); STORE = { v:2, year:S.year, years:{} }; try { localStorage.removeItem(KEY); } catch(err){}
       buildInputs(); render(); showTab("inputs");
     }
   }
@@ -1733,9 +1808,19 @@ $("importFile").addEventListener("change", e => {
     try {
       const o = JSON.parse(rd.result); const d = o && o.data ? o.data : o;
       if (!d || typeof d !== "object" || Array.isArray(d)) throw new Error("bad");
-      const clean = {}; Object.keys(d).forEach(k => { if (/^[a-z0-9_]+$/.test(k) && ["string","number","boolean"].includes(typeof d[k])) clean[k] = d[k]; });
-      S = Object.assign({}, DEFAULTS, clean); if (!TAX_TABLES[S.year]) S.year = Object.keys(TAX_TABLES).slice(-1)[0];
-      save(); buildInputs(); render(); alert("Imported.");
+      const cleanOne = x => { const c = {}; Object.keys(x || {}).forEach(k => { if (/^[a-z0-9_]+$/.test(k) && ["string","number","boolean"].includes(typeof x[k])) c[k] = x[k]; }); return c; };
+      let msg;
+      if (d.v === 2 && d.years && typeof d.years === "object"){
+        const years = {}; Object.keys(d.years).forEach(y => { if (/^\d{4}$/.test(y) && d.years[y] && typeof d.years[y] === "object") years[y] = Object.assign(cleanOne(d.years[y]), { year:y }); });
+        if (!Object.keys(years).length) throw new Error("empty");
+        STORE = { v:2, year: years[d.year] ? String(d.year) : Object.keys(years).sort().slice(-1)[0], years };
+        msg = "Imported " + Object.keys(years).sort().join(", ") + ".";
+      } else {
+        const one = cleanOne(d), y = String(one.year || S.year); one.year = y;
+        STORE.years[y] = one; STORE.year = y; msg = `Imported ${y}.`;
+      }
+      if (!TAX_TABLES[STORE.year]) STORE.year = Object.keys(TAX_TABLES).slice(-1)[0];
+      S = yearInputs(STORE.year); save(); buildInputs(); render(); alert(msg);
     } catch(err){ alert("That file isn't a Tax X-Ray export."); }
     e.target.value = "";
   };
@@ -1745,7 +1830,7 @@ $("importFile").addEventListener("change", e => {
 /* ---------- start ---------- */
 load(); buildInputs(); render();
 showTab(compute(S).hasData ? "summary" : "inputs");
-window.__taxxray = { compute, parseStub, parseBonus, TAX_TABLES };
+window.__taxxray = { compute, parseStub, parseBonus, TAX_TABLES, seedYear };
 })();
 </script>
 </body>
