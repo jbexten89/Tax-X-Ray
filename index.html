@@ -1688,7 +1688,7 @@ function showHandoff(d){
   SCAN.pxr = d;
   if (String(d.year) !== S.year){ if (!TAX_TABLES[d.year]){ toast(`Tax X-Ray has no ${d.year} tax tables yet`); return; } switchYear(d.year); }
   const v = x => x == null ? "" : (Math.round(x * 100) / 100).toFixed(2);
-  const rows = STUB_FIELDS.map(f => { const r = d.f[f.key];
+  const rows = STUB_FIELDS.filter(f => d.f[f.key] || (f.key !== "hsa" && f.key !== "hsaer")).map(f => { const r = d.f[f.key];
     return `<div class="rv${r ? "" : " off"}" data-rv="${f.key}">
       <div class="rv-hd"><label><input type="checkbox" data-use="${f.key}" ${r ? "checked" : ""}><span>${f.label}</span></label></div>
       <div class="row2" style="margin-top:8px">
@@ -1736,7 +1736,7 @@ async function pxrOut(){
       <div class="btns"><a class="btn primary full" href="/Paycheck-X-Ray/#${code}">Open Paycheck X-Ray</a><button class="btn" type="button" data-act="scanclose">Done</button></div>`);
 }
 function applyScan(){
-  const body = $("scanBody"); let applied = 0;
+  const body = $("scanBody"); let applied = 0, note2 = "";
   const val = sel => { const el = body.querySelector(`[data-sv="${sel}"]`); return el ? el.value.trim() : ""; };
   STUB_FIELDS.forEach(f => {
     const use = body.querySelector(`[data-use="${f.key}"]`);
@@ -1746,7 +1746,12 @@ function applyScan(){
     if (y !== ""){ S[f.ytd] = String(n(y)); applied++; }
   });
   const bo = body.querySelector(`[data-use="bonusoff"]`); if (bo && bo.checked) S.bonus_on = false;
-  if (SCAN.pxr){ S.pxr_asof = SCAN.pxr.asOf || ""; S.pxr_payday = SCAN.pxr.payDate || ""; SCAN.pxr = null; }
+  if (SCAN.pxr){
+    // Paycheck X-Ray's "other pre-tax" already includes HSA; drop a separately entered payroll HSA so it isn't counted twice
+    const preUse = body.querySelector(`[data-use="pre"]`);
+    if (!SCAN.pxr.f.hsa && preUse && preUse.checked && (n(S.hsa_ytd) || n(S.hsa_check))){ S.hsa_ytd = ""; S.hsa_check = ""; note2 = " · HSA counted in other pre-tax"; }
+    S.pxr_asof = SCAN.pxr.asOf || ""; S.pxr_payday = SCAN.pxr.payDate || ""; SCAN.pxr = null;
+  }
   const pu = body.querySelector(`[data-use="pay"]`), pd = val("pay:date");
   let note = "";
   if (pu && pu.checked && parseDate(pd)){
@@ -1755,7 +1760,7 @@ function applyScan(){
   }
   save(); buildInputs(); render(); closeSheet();
   const card = $("card-w2"); if (card) card.open = true;
-  toast(`Updated ${applied} paystub number${applied === 1 ? "" : "s"}${note}`);
+  toast(`Updated ${applied} paystub number${applied === 1 ? "" : "s"}${note}${note2}`);
 }
 function toast(msg){
   const t = document.createElement("div"); t.className = "toast"; t.textContent = msg; document.body.appendChild(t);
