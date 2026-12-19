@@ -42,6 +42,7 @@ h1 b{color:var(--mint)}
 .banner .big{display:block;font-size:30px;font-weight:600;letter-spacing:0;margin-top:2px;font-variant-numeric:tabular-nums}
 .banner.ok{background:var(--mint-soft);border:1px solid rgba(60,199,154,.35);color:var(--mint)}
 .banner.warn{background:var(--amber);color:var(--amber-ink)}
+.banner.due{background:rgba(227,160,79,.10);border:1px solid rgba(227,160,79,.45);color:var(--amber)}
 .banner.warn .sm,.banner.ok .sm{display:block;font-weight:600;font-size:13px;margin-top:4px;opacity:.85}
 .note{font-size:13px;color:var(--muted);margin:8px 0 4px}
 .info{background:var(--panel2);border:1px solid var(--border);border-radius:12px;padding:12px 14px;font-size:14px;color:var(--muted);margin:12px 0}
@@ -1121,7 +1122,7 @@ function renderPlanner(r){
   const perCheck = (amt) => r.P > 0 ? `${money(amt / r.P)} extra per paycheck` : "—";
 
   const fedPanel = `
-  <div class="${fSafe ? "banner ok" : "banner warn"}">Federal: ${fSafe ? "on track for safe harbor" : "short of safe harbor"}<span class="big">${fSafe ? money(Math.max(0, fOwe)) + (fOwe > 0 ? " due at filing" : "") : money(fShort) + " to go"}</span><span class="sm">${fSafe ? (fOwe > 0 ? "No underpayment penalty expected; you'd still pay this balance in April." : "Projected refund of " + money(-fOwe) + ".") : "Pay this by the next due date or through extra withholding to avoid an underpayment penalty."}</span></div>
+  <div class="${!fSafe ? "banner warn" : (fOwe > 0.5 ? "banner due" : "banner ok")}">Federal: ${fSafe ? "on track for safe harbor" : "short of safe harbor"}<span class="big">${fSafe ? money(Math.max(0, fOwe)) + (fOwe > 0 ? " due at filing" : "") : money(fShort) + " to go"}</span><span class="sm">${fSafe ? (fOwe > 0 ? "No underpayment penalty expected; you'd still pay this balance in April." : "Projected refund of " + money(-fOwe) + ".") : "Pay this by the next due date or through extra withholding to avoid an underpayment penalty."}</span></div>
   <div class="panel">
     <div class="eyebrow">Federal safe-harbor check</div>
     ${chk(r.fedPaid >= curReq, false, `90% of this year's tax: <b>${money(curReq)}</b> — projected payments ${money(r.fedPaid)}`)}
@@ -1144,7 +1145,7 @@ function renderPlanner(r){
   </div>`;
 
   const ohPanel = `
-  <div class="${oSafe ? "banner ok" : "banner warn"}">Ohio: ${oSafe ? "on track" : "short of safe harbor"}<span class="big">${oSafe ? (oOwe > 0 ? money(oOwe) + " due at filing" : "Refund " + money(-oOwe)) : money(oShort) + " to go"}</span><span class="sm">Safe harbor: 90% of this year (${money(osh.currentPct * r.ohTax)})${ohPriorSet ? " or 100% of last year (" + money(n(S.prior_oh)) + ")" : ""}; no estimates needed if you'll owe ${money(osh.minOwed)} or less.${oShort > 0 && r.P ? " Or about " + money(oShort / r.P) + " extra Ohio withholding per paycheck." : ""}</span></div>`;
+  <div class="${!oSafe ? "banner warn" : (oOwe > 0.5 ? "banner due" : "banner ok")}">Ohio: ${oSafe ? "on track" : "short of safe harbor"}<span class="big">${oSafe ? (oOwe > 0 ? money(oOwe) + " due at filing" : "Refund " + money(-oOwe)) : money(oShort) + " to go"}</span><span class="sm">Safe harbor: 90% of this year (${money(osh.currentPct * r.ohTax)})${ohPriorSet ? " or 100% of last year (" + money(n(S.prior_oh)) + ")" : ""}; no estimates needed if you'll owe ${money(osh.minOwed)} or less.${oShort > 0 && r.P ? " Or about " + money(oShort / r.P) + " extra Ohio withholding per paycheck." : ""}</span></div>`;
 
   const locNote = r.locBal < -0.5 ? `<div class="info">Local: projected ${money(-r.locBal)} owed. Many Ohio cities want quarterly declarations when you have business income — check with your city's tax office.</div>` : "";
 
